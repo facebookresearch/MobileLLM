@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MobileLLM-R2: Advancing On-Device Language Models from Reasoning to Agents</title>
+<meta name="description" content="MobileLLM-R2 is a 2.5B on-device language model trained from scratch with 1.2T pre-training tokens for long-horizon reasoning and multi-turn agentic tool use.">
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+
+
+<header class="hero">
+  <div class="container">
+    <h1 class="title"><span class="model">MobileLLM-R2</span>: Advancing On-Device Language Models from Reasoning to Agents</h1>
+    <p class="authors">
+      <span>Changsheng Zhao<sup>1,*</sup></span>
+      <span>Ernie Chang<sup>1,*,§</sup></span>
+      <span>Zechun Liu<sup>1,*,†</sup></span>
+      <span>Dylan R. Ashley<sup>1</sup></span>
+      <span>Matteo Paltenghi<sup>1</sup></span>
+      <span>Vikas Chandra<sup>1</sup></span>
+      <span>Yangyang Shi<sup>1</sup></span>
+      <span>Raghuraman Krishnamoorthi<sup>1</sup></span>
+    </p>
+    <p class="affiliation"><sup>1</sup>Meta AI</p>
+    <p class="notes">
+      <span><sup>*</sup>Equal contribution, authors listed in alphabetical order</span>
+      <span><sup>§</sup>Led overall data curation efforts</span>
+      <span><sup>†</sup>Corresponding author; project lead</span>
+    </p>
+    <div class="buttons">
+      <a class="btn" href="https://huggingface.co/collections/facebook/mobilellm-r2-6b0dff6da185140fdaf1fc3a" title="Hugging Face">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm-3.5 7a1.5 1.5 0 110 3 1.5 1.5 0 010-3zm7 0a1.5 1.5 0 110 3 1.5 1.5 0 010-3zM7 14h10a5 5 0 01-10 0z"/></svg>
+        Models on Hugging Face
+      </a>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+
+<section class="first" id="teaser">
+  <figure>
+    <img src="static/images/teaser_overall_acc.svg" alt="Bar charts comparing MobileLLM-R2-2.5B with six open models on SWE-Bench Verified, LiveCodeBench, AIME'24, Aider Polyglot, HumanEval and GSM8K">
+    <figcaption><b>Figure 1:</b> MobileLLM-R2 (2.5B) against six open models on six reasoning, coding and agentic benchmarks.</figcaption>
+  </figure>
+  <figure class="medium">
+    <img src="static/images/training_pipeline.svg" alt="Training pipeline from random initialization: pre-training on 1.2T tokens, mid-training phases 1 and 2 on 105B tokens each, then General SFT on 2.4M samples, Agentic Reasoning SFT on 8.8M samples and on-policy distillation on 812k samples, producing MobileLLM-R2">
+    <figcaption><b>Figure 2:</b> The MobileLLM-R2 training pipeline, from pre-training on 1.2T tokens to on-policy distillation.</figcaption>
+  </figure>
+
+  <div class="tldr">
+    <p><b>TL;DR:</b> MobileLLM-R2 is a 2.5B on-device model, trained from scratch, for long-horizon reasoning and multi-turn agentic tool use.</p>
+    <ul>
+      <li><b>Agentic coding at 2.5B parameters:</b> 30.9% on SWE-Bench Verified, 15.3 points above the strongest baseline, Qwen3.5-2B (15.6%).</li>
+      <li><b>Reasoning and coding:</b> the best AIME'24 (59.4%) and LiveCodeBench (47.3%) scores of all seven models compared.</li>
+      <li><b>Token efficiency:</b> 1.2T pre-training tokens, 9.3&times; fewer than SmolLM3-3B and 30&times; fewer than the Qwen3 family.</li>
+      <li><b>On-policy distillation:</b> the final stage adds 9.6 points on AIME'24, 8.7 on LiveCodeBench and 5.9 on SWE-Bench Verified over the SFT model.</li>
+      <li><b>On device:</b> 3.0 GiB of memory at a 32K context with Q4_K_M weights and an 8-bit KV cache, suggesting memory feasibility on commodity mobile devices.</li>
+    </ul>
+  </div>
+</section>
+
+<section id="introduction">
+  <h2>Introduction</h2>
+  <p class="justify">Agentic models are moving language models from reasoning and responding to acting: interacting with applications on behalf of users. Bringing this to devices means building reliable agentic skills within tight memory and compute budgets, yet the end-to-end training of small agentic models is poorly understood. Existing work either keeps large-model recipes proprietary or optimizes post-training in isolation.</p>
+  <p class="justify">Our central finding is that agentic performance after post-training depends strongly on what pre-training establishes. Post-training sharpens what the base model can already express, but does not reliably recover what it cannot. So we design pre-training and post-training as one end-to-end recipe.</p>
+  <p class="justify">Data mixtures are optimized recursively by measured performance, with synthetic bridge data to ease competition between capabilities. Sampling lift is an early indicator of post-training potential, and a readiness predictor anticipates diminishing returns from pre-training. In post-training, a joint SFT stage learns long-horizon reasoning and multi-turn agentic trajectories together, and aligning the SFT data with the teacher, in chat format and in trajectories, is critical for on-policy distillation.</p>
+</section>
+
+<section id="pretraining">
+  <h2>Pre-training</h2>
+
+  <h3>1) Mixtures chosen by measured performance, not hand-set ratios</h3>
+  <p class="justify">We build the pre-training mixture from a pool of over 15T raw tokens from 194 sources. Each round trains candidate mixtures at small scale and uses their scores to refine the next, until scores plateau; the final run is then monitored for diminishing returns.</p>
+  <figure>
+    <img src="static/images/data_curation_pipeline.svg" alt="Data curation pipeline with a mixture-selection stage and a monitored full-scale run">
+    <figcaption>Data curation: mixture selection, then a monitored full-scale run.</figcaption>
+  </figure>
+  <figure>
+    <img src="static/images/data_pipeline_animation.gif" alt="Animation of one round of the data pipeline: fitting, validation and audit splits; sources processed into weighted groups; training scored per cluster on the validation split">
+    <figcaption>One round of the data pipeline, row by row.</figcaption>
+  </figure>
+  <ul>
+    <li><b>Top row:</b> data for each domain is split into fitting, validation and audit sets. The fitting set defines target clusters, and the diagnostics show which clusters the training data underserves.</li>
+    <li><b>Middle row:</b> each source is read once into a shared store. The data then passes through a fixed sequence of steps (dedup, gradient alignment, generation, regrouping), guided by those diagnostics, and is grouped and weighted for training.</li>
+    <li><b>Bottom row:</b> the existing trainer trains on this data, and each checkpoint is scored on the validation set to give results for every cluster. The audit set stays locked until the end, when it gives the final check before the data recipe is exported.</li>
+  </ul>
+
+
+  <h3>2) Bridge data eases competition between domains</h3>
+  <p class="justify">Adding data for one capability can affect performance on others, and the trade-offs are sharpest in small models. Synthetic <em>bridge</em> documents combine competing domains in a natural intermediate form, such as natural-language explanations of code. They make up 15.8% of the pre-training mixture and, in our ablation, improve all 19 evaluated benchmarks, with an average gain of 1.27 percentage points (3.48% relative).</p>
+
+  <h3>3) Sampling lift signals post-training potential</h3>
+  <p class="justify">Sampling lift, &Delta;<sub>16</sub> = pass@16 &minus; pass@1, measures solvable capability that sits outside the model's most likely output, which is what post-training can draw on. Later in pre-training, pass@1 keeps improving while pass@16 saturates, and post-training gains diminish as the lift shrinks.</p>
+  <figure>
+    <img src="static/images/sampling_lift.svg" alt="Base pass@k for k from 1 to 16 on GSM8K, HumanEval and MultiPL-E across pre-training checkpoints, and post-SFT pass@1 for each checkpoint">
+    <figcaption>Sampling lift provides an early signal of post-training potential.</figcaption>
+  </figure>
+
+  <h3>4) Zero-shot scores predict performance after post-training</h3>
+  <p class="justify">A ridge-regression readiness predictor maps a checkpoint's 20 zero-shot scores and its sampling lift to its BFCL score after a fixed post-training recipe. Fit on checkpoints before 500k steps, it tracks the later held-out checkpoints without post-training them.</p>
+  <figure>
+    <img src="static/images/readiness_combined.svg" alt="(a) Measured post-trained BFCL across pre-training checkpoints against the frozen predictor forecast; (b) fitted predictor weights by capability domain and for sampling lift">
+    <figcaption>(a) Measured post-trained BFCL against the predictor's forecast. (b) Predictor weights by capability domain and for sampling lift.</figcaption>
+  </figure>
+  <p class="justify">Code provides the strongest signal (37.7%), and sampling lift carries information that zero-shot accuracy does not. Mid-training follows: two 50,000-step phases distill from Muse-Glimmer-30B on 105B tokens each, and Phase 2 raises the share of mathematics and code from 15.1% and 27.6% to 49.0% and 39.2%.</p>
+</section>
+
+<section id="posttraining">
+  <h2>Post-training</h2>
+  <p class="justify">Post-training has three stages: general SFT, agentic reasoning SFT, and on-policy knowledge distillation (OPD), in which the student trains on its own rollouts with the teacher's next-token distribution as the target.</p>
+
+  <h3>1) One model learns long reasoning and agentic tool use together</h3>
+  <p class="justify">Single-turn reasoning and multi-turn tool use demand different reasoning patterns. Median outputs run from 1,724 to 16,718 tokens on math and coding problems but 210 tokens per turn on SWE-Bench, where reasoning interleaves with tool calls. Trained on both, one model keeps MATH500, AIME'25 and LiveCodeBench close to reasoning-only training and reaches 27.0% on SWE-Bench, against 25.4% for agentic-only training.</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th class="left">Training data</th><th>MATH500</th><th>AIME'25</th><th>LCB</th><th>SWE-Bench</th></tr></thead>
+      <tbody>
+        <tr><td class="left">Long-horizon reasoning data only</td><td>90.8%</td><td>38.3%</td><td>31.4%</td><td>0.0%</td></tr>
+        <tr><td class="left">Agentic multi-turn data only</td><td>30.0%</td><td>2.6%</td><td>12.0%</td><td>25.4%</td></tr>
+        <tr class="ours"><td class="left">Joint reasoning + agentic training</td><td>91.2%</td><td>37.1%</td><td>29.3%</td><td>27.0%</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="table-caption">SFT data mixtures: reasoning data, agentic data, or both.</p>
+
+  <h3>2) Distillation needs the teacher's chat template</h3>
+  <p class="justify">Because OPD supervises the student's own trajectories, it depends on how compatible they are with the teacher, starting with the chat protocol. Tool-use formats differ across model families, and small mismatches can degrade tool use or invalidate whole episodes, so we convert source trajectories into the native Muse-Glimmer protocol.</p>
+  <figure>
+    <div class="templates">
+      <div>
+        <h4>LLaMA 3.1</h4>
+<pre>&lt;|start_header_id|&gt;assistant&lt;|end_header_id|&gt;
+
+&lt;|python_tag|&gt;{
+  "type": "function",
+  "name": "get_weather",
+  "parameters": {"city": "Tokyo"}
+}&lt;|eom_id|&gt;
+
+&lt;|start_header_id|&gt;ipython&lt;|end_header_id|&gt;
+
+...&lt;|eot_id|&gt;
+
+&lt;|start_header_id|&gt;assistant&lt;|end_header_id|&gt;
+
+...&lt;|eot_id|&gt;</pre>
+      </div>
+      <div>
+        <h4>Qwen3.5</h4>
+<pre>&lt;|im_start|&gt;assistant
+&lt;tool_call&gt;
+&lt;function=get_weather&gt;
+&lt;parameter=city&gt;
+Tokyo
+&lt;/parameter&gt;
+&lt;/function&gt;
+&lt;/tool_call&gt;&lt;|im_end|&gt;
+
+&lt;|im_start|&gt;user
+&lt;tool_response&gt;
+...
+&lt;/tool_response&gt;&lt;|im_end|&gt;
+
+&lt;|im_start|&gt;assistant
+...&lt;|im_end|&gt;</pre>
+      </div>
+      <div>
+        <h4>Muse-Glimmer</h4>
+<pre>&lt;|start|&gt;assistant to=self&lt;|message|&gt;
+...&lt;|eom|&gt;
+
+&lt;|start|&gt;assistant to=get_weather&lt;|message|&gt;
+&lt;atem:function_calls&gt;
+&lt;atem:invoke name="get_weather"&gt;
+&lt;atem:parameter name="city"&gt;Tokyo&lt;/atem:parameter&gt;
+&lt;/atem:invoke&gt;
+&lt;/atem:function_calls&gt;&lt;|eot|&gt;
+
+&lt;|start|&gt;tool&lt;|message|&gt;
+&lt;tool_output&gt;...&lt;/tool_output&gt;&lt;|eot|&gt;
+
+&lt;|start|&gt;assistant to=user&lt;|message|&gt;
+...&lt;|eot|&gt;</pre>
+      </div>
+    </div>
+    <figcaption>The same tool call serialized in LLaMA 3.1, Qwen3.5 and Muse-Glimmer.</figcaption>
+  </figure>
+
+  <h3>3) Teacher-written solutions make one distillation round enough</h3>
+  <p class="justify">SFT data can also teach behaviors unlike the teacher's. Mismatches with limited impact on SFT accuracy matter far more after OPD: the template switch lifts mean AIME'24/'25 accuracy after OPD from 17.1 to 36.8, and adding 25% teacher-written solutions lifts it to 54.9. With them, one OPD round is enough; without them, OPD first lowers accuracy and needs several rounds to recover.</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th class="left">SFT Stage 2 data format</th><th>After SFT</th><th>After OPD</th></tr></thead>
+      <tbody>
+        <tr><td class="left">Original chat template</td><td>43.4</td><td>17.1</td></tr>
+        <tr><td class="left">Muse-Glimmer template</td><td><b>49.0</b></td><td>36.8</td></tr>
+        <tr class="ours"><td class="left">+ 25% teacher-written solutions</td><td>43.9</td><td><b>54.9</b></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="table-caption">Mean AIME'24/'25 accuracy after SFT and after OPD, for three SFT data formats.</p>
+</section>
+
+<section id="results">
+  <h2>Results</h2>
+  <p class="justify">We compare MobileLLM-R2 with six open models from 0.95B to 7.3B parameters on 14 benchmarks, all reproduced from publicly released checkpoints under one evaluation framework and protocol. Among models with fewer than 3.5B total parameters, it is best or within 1.0 point of the best on 12 of 14, and it beats OLMo-3-7B-Instruct on AIME'24, AIME'25, HumanEval, LiveCodeBench and SWE-Bench Verified with a third of the parameters.</p>
+
+  <h3>Results tables</h3>
+  <div class="table-wrap">
+    <table class="compact">
+      <thead>
+        <tr>
+          <th class="left">Category</th><th class="left">Benchmark</th>
+          <th>MobileLLM-<br>R1.5-950M<span class="sub">0.95B</span></th>
+          <th>Qwen3.5-<br>2B<span class="sub">2.27B</span></th>
+          <th>SmolLM3-<br>3B<span class="sub">3.08B</span></th>
+          <th>Nemotron-3-<br>Nano-4B<span class="sub">3.97B</span></th>
+          <th>Gemma-4-<br>E2B<span class="sub">2.00B / 5.12B</span></th>
+          <th>Olmo-3-<br>7B<span class="sub">7.30B</span></th>
+          <th class="ours">MobileLLM-<br>R2-2.5B<span class="sub">2.50B</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td class="cat" rowspan="4">Math</td><td class="left">AIME24 (avg@16)</td><td>39.8</td><td>13.3</td><td>46.7</td><td>58.5</td><td>48.1</td><td>54.8</td><td class="ours"><b class="best">59.4</b></td></tr>
+        <tr><td class="left">AIME25 (avg@16)</td><td>31.0</td><td>16.5</td><td>37.7</td><td><span class="best">56.5</span></td><td>36.0</td><td>42.3</td><td class="ours"><b>49.0</b></td></tr>
+        <tr><td class="left">MATH500</td><td>86.6</td><td>67.8</td><td><b>91.8</b></td><td>91.4</td><td>77.4</td><td><span class="best">92.0</span></td><td class="ours"><b>91.0</b></td></tr>
+        <tr><td class="left">GSM8K</td><td>83.7</td><td>76.2</td><td>88.0</td><td>87.2</td><td>90.1</td><td><span class="best">93.3</span></td><td class="ours"><b>91.9</b></td></tr>
+        <tr class="group-start"><td class="cat" rowspan="2">Knowledge</td><td class="left">MMLU</td><td>37.4</td><td><b class="best">65.9</b></td><td>63.2</td><td>65.8</td><td>58.1</td><td>63.4</td><td class="ours">56.5</td></tr>
+        <tr><td class="left">GPQA</td><td>29.3</td><td><b>51.5</b></td><td>41.4</td><td><span class="best">61.1</span></td><td>44.4</td><td>41.9</td><td class="ours">45.2</td></tr>
+        <tr class="group-start"><td class="cat" rowspan="3">Coding</td><td class="left">HumanEval</td><td>11.6</td><td>36.0</td><td>54.3</td><td><span class="best">72.0</span></td><td>67.1</td><td>47.6</td><td class="ours"><b>69.5</b></td></tr>
+        <tr><td class="left">MBPP</td><td>5.6</td><td>23.2</td><td><b class="best">50.0</b></td><td>45.8</td><td>47.4</td><td>39.2</td><td class="ours"><b>49.6</b></td></tr>
+        <tr><td class="left">LiveCodeBench</td><td>29.1</td><td>12.6</td><td>28.8</td><td>45.3</td><td>44.8</td><td>21.8</td><td class="ours"><b class="best">47.3</b></td></tr>
+        <tr class="group-start"><td class="cat" rowspan="2">Agentic</td><td class="left">BFCL V4</td><td>10.2</td><td>48.9</td><td>25.7</td><td><span class="best">53.8</span></td><td>41.9</td><td>31.8</td><td class="ours"><b>50.6</b></td></tr>
+        <tr><td class="left">SWE-Bench Verified</td><td>0.0</td><td>15.6</td><td>0.0</td><td>7.3</td><td>1.1</td><td>0.6</td><td class="ours"><b class="best">30.9</b></td></tr>
+        <tr class="group-start"><td class="cat" rowspan="3">OOD</td><td class="left">Terminal-Bench</td><td>0.0</td><td>4.1</td><td>0.4</td><td>2.6</td><td>1.9</td><td>1.1</td><td class="ours"><b class="best">5.2</b></td></tr>
+        <tr><td class="left">Aider Polyglot</td><td>2.7</td><td>3.7</td><td>2.5</td><td>5.0</td><td>3.7</td><td>2.1</td><td class="ours"><b class="best">6.5</b></td></tr>
+        <tr><td class="left">BFCL-Parity</td><td>0.0</td><td>30.1</td><td>70.2</td><td>68.0</td><td><span class="best">84.0</span></td><td>69.4</td><td class="ours"><b>77.5</b></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="table-caption">Accuracy (%), parameter counts under the names. <b>Bold</b>: within 1.0 point of the best model under 3.5B total parameters; <span class="best">underline</span>: best overall. Per-benchmark protocols are in the paper.</p>
+</section>
+
+<section id="model">
+  <h2>Model Details</h2>
+  <p class="justify">MobileLLM-R2-2.5B builds on the architectural designs of MobileLLM and Muse-Glimmer-30B. It has 32 layers, 32 attention heads with 8 key-value heads, a model dimension of 2048, a hidden dimension of 8192, and 2.49B parameters in total. It uses the 202,048-token Muse-Glimmer tokenizer, SwiGLU, RoPE (θ = 10⁷), and shared input and output embeddings. Training hyperparameters and detailed data compositions for all stages are provided in the paper.</p>
+  <p class="justify">Released models: <a href="https://huggingface.co/facebook/MobileLLM-R2-2.5B-base">MobileLLM-R2-2.5B-base</a>, the base model after mid-training (16k context); <a href="https://huggingface.co/facebook/MobileLLM-R2-2.5B">MobileLLM-R2-2.5B</a>, the final model (32k context); and <a href="https://huggingface.co/facebook/MobileLLM-R2-2.5B-GGUF">MobileLLM-R2-2.5B-GGUF</a> for llama.cpp.</p>
+</section>
+
+<section id="gguf">
+  <h2>Quantized Models (GGUF)</h2>
+  <p class="justify"><a href="https://huggingface.co/facebook/MobileLLM-R2-2.5B-GGUF">MobileLLM-R2-2.5B-GGUF</a> provides BF16 and five quantizations from 1.5 to 5.0 GB. These files, in <code>dense/</code>, run on llama.cpp built with the small patch in that folder; on an Apple M4 Max laptop, Q4_K_M with an 8-bit KV cache decodes 137 tokens/s at a 4K context.</p>
+  <div class="table-wrap">
+    <table data-nocheck>
+      <thead><tr><th class="left">Quantization</th><th>Size (GB)</th><th>Perplexity</th><th>vs BF16</th></tr></thead>
+      <tbody>
+        <tr><td class="left">BF16</td><td>5.00</td><td>15.61</td><td>reference</td></tr>
+        <tr><td class="left">Q8_0</td><td>2.67</td><td>15.64</td><td>+0.2%</td></tr>
+        <tr><td class="left">Q6_K</td><td>2.09</td><td>15.64</td><td>+0.2%</td></tr>
+        <tr><td class="left">Q5_K_M</td><td>1.87</td><td>15.76</td><td>+1.0%</td></tr>
+        <tr><td class="left">Q4_K_M</td><td>1.67</td><td>16.17</td><td>+3.6%</td></tr>
+        <tr><td class="left">IQ4_XS</td><td>1.54</td><td>16.37</td><td>+4.9%</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="table-caption"><b>Size and WikiText-2 perplexity of each GGUF quantization.</b> Perplexity is measured with <code>llama-perplexity</code> on the full WikiText-2 test set at a 512-token context.</p>
+</section>
+
+<section id="demo">
+  <h2>Demo: a local coding agent</h2>
+  <p class="justify">MobileLLM-R2 runs as a coding agent on a laptop with llama.cpp. We ran two agent harnesses, Terminus-2 and Claude Code, on tasks from a 100-task sample of SWE-bench Verified, with the Q8_0 GGUF file and each task in a container without network access. These replays show runs whose fix passed the task's SWE-bench tests.</p>
+  <figure>
+    <img src="static/images/terminus-django__django-13410.svg" alt="Replay: MobileLLM-R2 Q8_0 fixing django__django-13410 in Terminus-2">
+    <figcaption>MobileLLM-R2 (Q8_0) fixing django__django-13410 in Terminus-2.</figcaption>
+  </figure>
+  <figure>
+    <img src="static/images/claude-code-django__django-11066.svg" alt="Replay: MobileLLM-R2 Q8_0 fixing django__django-11066 in Claude Code">
+    <figcaption>MobileLLM-R2 (Q8_0) fixing django__django-11066 in Claude Code, through a small adapter that repairs mechanical tool-call mistakes; it is provided as a demo only, and its code will be released with our open-source code on GitHub.</figcaption>
+  </figure>
+  <p class="justify">The <a href="https://huggingface.co/facebook/MobileLLM-R2-2.5B-GGUF">GGUF repository</a> has the full replay page for eight solved runs and the setup for both harnesses.</p>
+</section>
+
+<section id="quickstart">
+  <h2>Quick Start</h2>
+  <p class="justify">The model code ships with the checkpoint, so pass <code>trust_remote_code=True</code> to both the tokenizer and the model (<code>transformers</code> 4.57 or 5.x). Reasoning strength defaults to high; agentic and tool-calling use matches the agentic training data with low reasoning strength.</p>
+<pre><code>import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+model_id = "facebook/MobileLLM-R2-2.5B"
+tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+model = AutoModelForCausalLM.from_pretrained(
+    model_id, dtype=torch.bfloat16, trust_remote_code=True
+).to("cuda")
+
+# Math problem / default scenario (reasoning strength "high" by default)
+messages = [{"role": "user", "content": "Compute: $1-2+3-4+5- \\dots +99-100$."}]
+inputs = tokenizer.apply_chat_template(
+    messages, add_generation_prompt=True, return_tensors="pt", return_dict=True
+).to("cuda")
+
+# Tool calling / agentic scenario: low reasoning strength, as in the agentic training data
+tools = [{"type": "function", "function": {"name": "get_weather",
+    "description": "Get the current weather for a city.",
+    "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
+messages = [{"role": "user", "content": "What is the weather like in Paris right now?"}]
+inputs = tokenizer.apply_chat_template(
+    messages, tools=tools, reasoning_strength="low",
+    add_generation_prompt=True, return_tensors="pt", return_dict=True
+).to("cuda")
+
+out = model.generate(**inputs, max_new_tokens=30000)  # sampling defaults: temperature 0.6, top-p 0.95, top-k 20
+print(tokenizer.decode(out[0, inputs["input_ids"].shape[1]:], skip_special_tokens=False))</code></pre>
+  <p class="justify">Serve it with stock vLLM 0.28 or newer, which loads the model code shipped in the repository; the built-in <code>muse_glimmer</code> parsers return OpenAI-style <code>tool_calls</code> and reasoning. For llama.cpp, use the GGUF files.</p>
+<pre><code>vllm serve facebook/MobileLLM-R2-2.5B --trust-remote-code \
+    --enable-auto-tool-choice --tool-call-parser muse_glimmer --reasoning-parser muse_glimmer
+
+llama-server -m MobileLLM-R2-Q4_K_M.gguf --jinja --swa-full -c 32768</code></pre>
+</section>
+
+<section id="bibtex">
+  <h2>BibTeX</h2>
+<pre><code>@article{zhao2026mobilellmr2,
+  title   = {MobileLLM-R2: Advancing On-Device Language Models from Reasoning to Agents},
+  author  = {Zhao, Changsheng and Chang, Ernie and Liu, Zechun and Ashley, Dylan R. and
+             Paltenghi, Matteo and Chandra, Vikas and Shi, Yangyang and Krishnamoorthi, Raghuraman},
+  journal = {arXiv preprint},
+  year    = {2026}
+}</code></pre>
+</section>
+
+</main>
+
+<footer>
+  <div class="container">MobileLLM-R2 &middot; Meta AI &middot; Models released under the FAIR Noncommercial Research License</div>
+</footer>
+
+</body>
+</html>
